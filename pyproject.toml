@@ -55,13 +55,6 @@ test = [
 lint = ["ruff>=0.6,<1.0"]
 typing = ["mypy>=1.10,<2.0"]
 
-# Local dev only: langchain-core / langchain-tests from a sibling ../langchain
-# checkout. CI and release builds pass --no-sources and use PyPI. The diffbot SDK
-# is deliberately not a source; it always comes from PyPI.
-[tool.uv.sources]
-langchain-core = { path = "../langchain/libs/core", editable = true }
-langchain-tests = { path = "../langchain/libs/standard-tests", editable = true }
-
 [tool.hatch.build.targets.wheel]
 packages = ["langchain_diffbot"]
 

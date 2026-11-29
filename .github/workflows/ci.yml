@@ -14,10 +14,9 @@ permissions:
   contents: read
 
 env:
-  # `[tool.uv.sources]` pins langchain-core / langchain-tests to a sibling
-  # `../langchain/` checkout that does not exist on CI. `--no-sources` ignores
-  # that table and resolves them from PyPI instead — the same path release
-  # builds take. It forces re-resolution, so the lockfile is not used here.
+  # `uv sync` below passes `--no-sources`. pyproject.toml no longer has a
+  # `[tool.uv.sources]` table, so the flag is redundant but harmless; every
+  # dependency resolves from PyPI, the same path release builds take.
   UV_NO_SYNC: "true"
 
 jobs:
@@ -54,7 +53,6 @@ jobs:
       - run: uv sync --no-sources --group test
       - run: make test
       - name: Check for unexpected file changes
-        # `uv sync --no-sources` rewrites uv.lock in place (local editable
-        # source -> PyPI registry); that diff is expected in CI. Exclude it so
-        # the guard still catches stray files a test might have written.
+        # uv.lock is excluded so a lockfile rewrite by `uv sync` cannot fail
+        # this guard; it still catches stray files a test might have written.
         run: git diff --exit-code -- ':!uv.lock'
