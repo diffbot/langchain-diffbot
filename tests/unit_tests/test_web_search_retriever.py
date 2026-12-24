@@ -93,3 +93,15 @@ async def test_ainvoke_works() -> None:
         "Diffbot Knowledge Graph",
         "About Diffbot",
     ]
+
+
+@respx.mock
+async def test_null_results_return_no_documents() -> None:
+    respx.get(WEB_SEARCH_URL).mock(
+        return_value=httpx.Response(200, json={"search_results": None})
+    )
+    r = DiffbotWebSearchRetriever(
+        client=Diffbot(token="t"), async_client=DiffbotAsync(token="t")
+    )
+    assert r.invoke("q") == []
+    assert await r.ainvoke("q") == []

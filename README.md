@@ -36,6 +36,16 @@ db = Diffbot(token=os.environ["DIFFBOT_API_TOKEN"])
 
 Pick your execution mode by which client you build: `Diffbot` for the sync surface (`invoke`, `stream`, `load`), `DiffbotAsync` for the async surface (`ainvoke`, `astream`, `alazy_load`). Pass both if a component is used both ways.
 
+### Keep your token out of logs
+
+Extract, DQL, crawl and NLP requests send the token as a query parameter, and `httpx` logs the full request URL at `INFO`. If your app enables `INFO` logging, raise the level of the `httpx` logger:
+
+```python
+import logging
+
+logging.getLogger("httpx").setLevel(logging.WARNING)
+```
+
 ## Quickstart — Knowledge Graph retriever
 
 ```python
@@ -45,7 +55,7 @@ from langchain_diffbot import DiffbotKnowledgeGraphRetriever
 
 db = Diffbot(token=os.environ["DIFFBOT_API_TOKEN"])
 retriever = DiffbotKnowledgeGraphRetriever(client=db, k=5)
-docs = retriever.invoke("type:Organization industries:\"Artificial Intelligence\" location.city.name:\"Boston\"")
+docs = retriever.invoke('type:Organization categories.name:"Artificial Intelligence Software" location.city.name:"Boston"')
 for d in docs:
     print(d.metadata["name"], "—", d.page_content[:120])
 ```
@@ -122,9 +132,15 @@ for doc in loader.lazy_load():
     print(doc.metadata["title"], doc.page_content[:200])
 ```
 
-`DiffbotExtractTool` returns a structured `{"error": ..., "errorCode": ...}` dict when Diffbot reports an extraction failure (200 with `errorCode`), so agents can react and try another URL instead of catching an exception. Auth / rate-limit errors propagate as `diffbot.errors.AuthError` / `RateLimitError`.
+`DiffbotExtractTool` returns a structured `{"error": ..., "errorCode": ...}` dict when Diffbot reports an extraction failure (200 with `errorCode`), so agents can react and try another URL instead of catching an exception. Other 4xx responses come back as `{"error": ..., "statusCode": ...}`. Auth / rate-limit errors propagate as `diffbot.errors.AuthError` / `RateLimitError`, and server and connection errors also raise.
 
-Both `DiffbotExtractTool` and `DiffbotExtractLoader` take an `extract_options` dict that is forwarded to `Diffbot.extract` on every call: `timeout`, `mode`, `fields`, `fallback`, `discussion`, `paging`, `max_pages`, `natural_language`, `summary_num_sentences`, `max_tags`, `tag_confidence`, `category_confidence`, `use_proxy`, and `extra` (for `proxy` / `proxyAuth`). It is empty by default. Requires `diffbot>=3.4.0,<4`.
+The agent picks `url` and `api`, so both are checked before any request: `url` must be an `http(s)` address (a bare domain is fine) without embedded credentials, and `api` must be one of `analyze`, `article`, `product`, `discussion`, `image`, `video`, `list`, `event` or `job`. Allow your own Custom APIs with `custom_apis=["myApi"]`. The returned `content` is capped at 20,000 characters (`max_content_chars`; `None` disables the cap).
+
+`DiffbotExtractLoader` raises on the first URL that fails. Pass `on_error="skip"` to log it and continue; auth and rate-limit errors still raise.
+
+Slow pages can exceed the client's default 30-second read timeout before Diffbot replies, so build the client with more headroom for extract: `Diffbot(token=..., timeout=60.0)`.
+
+Both `DiffbotExtractTool` and `DiffbotExtractLoader` take an `extract_options` dict that is forwarded to `Diffbot.extract` on every call: `timeout`, `mode`, `fields`, `fallback`, `discussion`, `paging`, `max_pages`, `natural_language`, `summary_num_sentences`, `max_tags`, `tag_confidence`, `category_confidence`, `use_proxy`, and `extra` (for `proxy` / `proxyAuth`). It is empty by default; `url`, `api` and `fmt` are rejected. Requires `diffbot>=3.4.0,<4`.
 
 ## Crawl a site
 
@@ -141,7 +157,9 @@ for doc in loader.lazy_load():
     print(doc.metadata["url"], doc.metadata["status"])
 ```
 
-By default the loader watches the job. Pass `download=True` for an opt-in start / poll / download path: it starts a job (or reuses `job_name`), polls until the job finishes (`poll_interval`, `poll_timeout`), then calls `crawl_download` and yields one `Document` per extracted record with real page content. `download_type`, `download_num`, and `record_mapper` tune the download.
+Each crawl gets a unique job name unless you set `crawl_kwargs["job_name"]`. By default the loader watches the job until it ends (`poll_timeout` does not apply). Pass `download=True` for an opt-in start / poll / download path: it starts a job (or reuses `job_name`), polls until the job finishes (`poll_interval`, `poll_timeout`), then calls `crawl_download` and yields one `Document` per extracted record with real page content. `download_type`, `download_num`, and `record_mapper` tune the download. `job_name` requires `download=True`.
+
+A `poll_timeout` does not stop the remote job. The `TimeoutError` names it: resume with `job_name=...`, or stop it with `db.crawl_delete_job(name)` (which also deletes its data).
 
 ## ChatDiffbot
 
@@ -157,7 +175,7 @@ for chunk in llm.stream([HumanMessage(content="What is the Diffbot Knowledge Gra
     print(chunk.content, end="", flush=True)
 ```
 
-`_stream` / `_astream` are native — no thread-pool fallback. `.invoke()` aggregates the stream into a single message.
+`_stream` / `_astream` are native — no thread-pool fallback. `.invoke()` aggregates the stream into a single message. `stop` sequences are applied client-side, only text content is accepted, and an answer with no text raises `diffbot.errors.DiffbotError` (as does `DiffbotAskTool`).
 
 To let a tool-calling agent *consult* Diffbot's LLM (rather than use it as the primary model), hand it `DiffbotAskTool` instead — it answers a natural-language question from the Knowledge Graph + live web and returns a synthesized string:
 
@@ -176,7 +194,7 @@ Every Diffbot API is also exposed as an agent-callable `BaseTool`. Hand a tool-c
 
 ### DiffbotWebSearchTool
 
-Runs a [Diffbot web search](https://docs.diffbot.com/reference/web-search-get) and returns the result list — each item with `title`, `pageUrl`, `score`, and `content`. New accounts include 100,000 free web searches per month. (Use `DiffbotWebSearchRetriever` when you want `Document` output instead.)
+Runs a [Diffbot web search](https://docs.diffbot.com/reference/web-search-get) and returns the result list — each item with `title`, `pageUrl`, `score`, and `content`. New accounts include 100,000 free web searches per month. (Use `DiffbotWebSearchRetriever` when you want `Document` output instead.) `num_results` is limited to 1-100, and each result's `content` / `snippet` is capped at 5,000 characters (`max_content_chars`; `None` disables the cap).
 
 ```python
 import os
@@ -189,7 +207,7 @@ results = tool.invoke({"text": "diffbot knowledge graph"})
 
 ### DiffbotKnowledgeGraphTool
 
-Runs a DQL query against the Knowledge Graph from within an agent and returns the raw response dict. (Use `DiffbotKnowledgeGraphRetriever` when you want `Document` output instead.)
+Runs a DQL query against the Knowledge Graph from within an agent and returns the raw response dict. (Use `DiffbotKnowledgeGraphRetriever` when you want `Document` output instead.) The agent may request `size` 1-100. A rejected query returns `{"error": ..., "statusCode": ...}` so the agent can correct it. Entities are returned whole unless you set an allowlist such as `fields=["id", "name", "homepageUri"]`.
 
 ```python
 import os
@@ -217,7 +235,7 @@ result = tool.invoke({"text": "Diffbot was founded in Menlo Park."})
 
 So an agent can build valid DQL instead of guessing field names, two tools wrap Diffbot's DQL-authoring helpers. The intended loop is **introspect (ontology) → probe → run (`DiffbotKnowledgeGraphTool`) → refine**.
 
-`DiffbotOntologyTool` navigates the KG ontology — discover real entity types, field paths, taxonomy, and enum values before querying. The ontology is fetched once over HTTP and cached on the tool instance for the rest of its lifetime.
+`DiffbotOntologyTool` navigates the KG ontology — discover real entity types, field paths, taxonomy, and enum values before querying. The ontology is fetched once over HTTP and cached on the tool instance for the rest of its lifetime. `search` filters match plain case-insensitive substrings (not regexes), and lists are capped at 300 items (`max_items`).
 
 ```python
 import os
@@ -228,7 +246,7 @@ tool = DiffbotOntologyTool(client=Diffbot(token=os.environ["DIFFBOT_API_TOKEN"])
 types = tool.invoke({"op": "types"})
 ```
 
-`DiffbotDQLProbeTool` probes query variants at `size=0` (hit counts only), so an agent can check selectivity — not zero, not millions — before committing to a full query.
+`DiffbotDQLProbeTool` probes query variants at `size=0` (hit counts only), so an agent can check selectivity — not zero, not millions — before committing to a full query. It takes 1-20 queries with 1-8 `workers`; a rejected variant reports its own `error` alongside the other counts.
 
 ```python
 import os
@@ -255,7 +273,7 @@ from langchain_diffbot import DiffbotKnowledgeGraphRetriever
 retriever = DiffbotKnowledgeGraphRetriever(
     client=Diffbot(token=os.environ["DIFFBOT_API_TOKEN"]),
     k=5,
-    fields=["id", "name", "homepageUri", "nbEmployees", "industries"],
+    fields=["id", "name", "homepageUri", "nbEmployees", "categories"],
 )
 
 prompt = ChatPromptTemplate.from_template(
@@ -277,7 +295,7 @@ chain = (
     | StrOutputParser()
 )
 
-chain.invoke('type:Organization location.city.name:"Boston" industries:"Biotech"')
+chain.invoke('type:Organization location.city.name:"Boston" categories.name:"Biotechnology Companies"')
 ```
 
 ## Sharing a client across components
@@ -343,7 +361,7 @@ uv sync --all-groups
 uv run pytest tests/unit_tests
 ```
 
-Integration tests hit the live Diffbot API and require `DIFFBOT_API_TOKEN`:
+The live smoke test makes 7 calls to the Diffbot API and requires `DIFFBOT_API_TOKEN`:
 
 ```bash
 uv run pytest tests/integration_tests

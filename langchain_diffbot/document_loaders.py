@@ -3,17 +3,32 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
+import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
-from typing import Any
+from typing import Any, Literal
 
+import httpx
 from diffbot.crawl import CrawlEvent, CrawlEventType
-from diffbot.errors import JobError
+from diffbot.errors import APIError, ExtractionError, JobError
 from langchain_core.document_loaders import BaseLoader
 from langchain_core.documents import Document
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from langchain_diffbot._base import _BaseDiffbotComponent
+from langchain_diffbot._utils import (
+    check_api_name,
+    check_extract_options,
+    extract_body,
+    redact_url,
+)
+
+logger = logging.getLogger(__name__)
+
+# Errors that mean one URL failed. Auth and rate-limit responses are excluded in
+# `_reraise_unless_skippable`, since they would fail every URL.
+_PER_URL_ERRORS = (ExtractionError, APIError, httpx.TransportError)
 
 ExtractDocumentMapper = Callable[[str, dict[str, Any]], Document]
 """`(url, raw_response) -> Document`."""
@@ -25,7 +40,7 @@ CrawlEventMapper = Callable[[CrawlEvent], Document | None]
 def _default_extract_mapper(url: str, raw: dict[str, Any]) -> Document:
     objects = raw.get("objects") or []
     first = objects[0] if objects else {}
-    page_content = first.get("text") or raw.get("markdown") or ""
+    page_content = extract_body(raw)
     metadata = {
         "url": url,
         "title": first.get("title") or raw.get("title"),
@@ -67,7 +82,16 @@ def _check_job_done(job_name: str, job: dict[str, Any]) -> bool:
 
 
 def _poll_timeout_error(job_name: str, timeout: float) -> TimeoutError:
-    return TimeoutError(f"Crawl job {job_name!r} not finished after {timeout}s")
+    return TimeoutError(
+        f"Crawl job {job_name!r} not finished after {timeout}s. It is still running: "
+        f"resume with job_name={job_name!r}, or stop it with "
+        f"client.crawl_delete_job({job_name!r}) (this also deletes its data)."
+    )
+
+
+def _new_job_name() -> str:
+    # The crawler allows 30 characters; the SDK default repeats within a second.
+    return f"lc-{uuid.uuid4().hex[:24]}"
 
 
 def _default_crawl_mapper(event: CrawlEvent) -> Document | None:
@@ -106,22 +130,53 @@ class DiffbotExtractLoader(_BaseDiffbotComponent, BaseLoader):
     """URLs to extract."""
 
     api: str = "analyze"
-    """Diffbot extract API. Defaults to `analyze`."""
+    """Diffbot extract API. Defaults to `analyze`.
+
+    Custom API names are fine; `crawl`, `bulk`, `account` and paths are rejected.
+    """
 
     fmt: str = "markdown"
     """Output format. `markdown` uses Diffbot's LLM-optimized mode."""
 
-    extract_options: dict[str, Any] = Field(default_factory=dict)
+    extract_options: dict[str, Any] = Field(default_factory=dict, repr=False)
     """Keyword options forwarded to `Diffbot.extract` for every URL.
 
     Any of the SDK's extract options (`timeout`, `mode`, `fields`, `fallback`,
     `discussion`, `paging`, `max_pages`, `natural_language`,
     `summary_num_sentences`, `max_tags`, `tag_confidence`,
-    `category_confidence`, `use_proxy`, `extra`). Empty by default.
+    `category_confidence`, `use_proxy`, `extra`). Empty by default. `url`,
+    `api` and `fmt` are rejected.
     """
 
     document_mapper: ExtractDocumentMapper | None = None
     """Optional `(url, raw_response) -> Document` override."""
+
+    on_error: Literal["raise", "skip"] = "raise"
+    """What to do when one URL fails to extract.
+
+    `"skip"` logs a warning and continues with the next URL. Auth and
+    rate-limit errors always raise.
+    """
+
+    @field_validator("api")
+    @classmethod
+    def _check_api(cls, v: str) -> str:
+        return check_api_name(v)
+
+    @field_validator("extract_options")
+    @classmethod
+    def _check_options(cls, v: dict[str, Any]) -> dict[str, Any]:
+        return check_extract_options(v)
+
+    def _reraise_unless_skippable(self, url: str, exc: Exception) -> None:
+        status = exc.status_code if isinstance(exc, APIError) else None
+        if self.on_error != "skip" or status in (401, 403, 429):
+            raise exc
+        # Not `str(exc)`: it can echo the URL, query string included.
+        code = exc.error_code if isinstance(exc, ExtractionError) else status
+        logger.warning(
+            "Skipping %s: %s (code %s)", redact_url(url), type(exc).__name__, code
+        )
 
     def _to_doc(self, url: str, raw: dict[str, Any]) -> Document:
         mapper = self.document_mapper or _default_extract_mapper
@@ -131,18 +186,26 @@ class DiffbotExtractLoader(_BaseDiffbotComponent, BaseLoader):
         """Yield one `Document` per URL, calling `extract` synchronously."""
         with self._sync_db() as db:
             for url in self.urls:
-                raw = db.extract(
-                    url, api=self.api, fmt=self.fmt, **self.extract_options
-                )
+                try:
+                    raw = db.extract(
+                        url, api=self.api, fmt=self.fmt, **self.extract_options
+                    )
+                except _PER_URL_ERRORS as e:
+                    self._reraise_unless_skippable(url, e)
+                    continue
                 yield self._to_doc(url, raw)
 
     async def alazy_load(self) -> AsyncIterator[Document]:
         """Yield one `Document` per URL, calling `extract` asynchronously."""
         async with self._async_db() as db:
             for url in self.urls:
-                raw = await db.extract(
-                    url, api=self.api, fmt=self.fmt, **self.extract_options
-                )
+                try:
+                    raw = await db.extract(
+                        url, api=self.api, fmt=self.fmt, **self.extract_options
+                    )
+                except _PER_URL_ERRORS as e:
+                    self._reraise_unless_skippable(url, e)
+                    continue
                 yield self._to_doc(url, raw)
 
 
@@ -161,10 +224,11 @@ class DiffbotCrawlLoader(_BaseDiffbotComponent, BaseLoader):
     site: str
     """Seed URL for the crawl."""
 
-    crawl_kwargs: dict[str, Any] = Field(default_factory=dict)
+    crawl_kwargs: dict[str, Any] = Field(default_factory=dict, repr=False)
     """Extra kwargs passed to `Diffbot.crawl(site, **crawl_kwargs)`.
 
-    Defaults to `{"watch": True}` if not overridden.
+    Defaults to `{"watch": True}` if not overridden. A unique `job_name` is
+    generated unless one is given.
     """
 
     event_mapper: CrawlEventMapper | None = None
@@ -181,17 +245,22 @@ class DiffbotCrawlLoader(_BaseDiffbotComponent, BaseLoader):
     """
 
     job_name: str | None = None
-    """Existing crawl job to poll and download (only with `download=True`).
+    """Existing crawl job to poll and download. Requires `download=True`.
 
     If unset, a new job is started for `site` (using `crawl_kwargs`, with
     `watch=False`; set `job_name` inside `crawl_kwargs` to choose its name).
     """
 
-    poll_interval: float = 2.0
+    poll_interval: float = Field(default=2.0, gt=0)
     """Seconds between job-status polls (only with `download=True`)."""
 
     poll_timeout: float | None = 600.0
-    """Max seconds to wait for the job to finish; None waits forever."""
+    """Max seconds to wait for the job to finish; None waits forever.
+
+    Only applies with `download=True`: the default watch mode polls until the
+    job ends. A timeout does not stop the remote job; use
+    `client.crawl_delete_job(name)` for that.
+    """
 
     download_type: str | None = None
     """Report passed to `crawl_download(type=...)`.
@@ -216,8 +285,25 @@ class DiffbotCrawlLoader(_BaseDiffbotComponent, BaseLoader):
             )
         return v
 
-    def _kwargs(self) -> dict[str, Any]:
+    @model_validator(mode="after")
+    def _job_name_needs_download(self) -> DiffbotCrawlLoader:
+        if self.job_name is not None and not self.download:
+            msg = (
+                "`job_name` only applies with `download=True`; watch mode would "
+                "start a new crawl. To name a new job, set "
+                "`crawl_kwargs['job_name']`."
+            )
+            raise ValueError(msg)
+        return self
+
+    def _named_kwargs(self) -> dict[str, Any]:
         kw = dict(self.crawl_kwargs)
+        if not kw.get("job_name"):
+            kw["job_name"] = _new_job_name()
+        return kw
+
+    def _kwargs(self) -> dict[str, Any]:
+        kw = self._named_kwargs()
         kw.setdefault("watch", True)
         return kw
 
@@ -238,7 +324,7 @@ class DiffbotCrawlLoader(_BaseDiffbotComponent, BaseLoader):
         return time.monotonic() + self.poll_timeout
 
     def _start_kwargs(self) -> dict[str, Any]:
-        kw = dict(self.crawl_kwargs)
+        kw = self._named_kwargs()
         kw["watch"] = False
         return kw
 

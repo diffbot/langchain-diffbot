@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -11,7 +12,7 @@ from langchain_core.callbacks import (
 )
 from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
-from pydantic import Field
+from pydantic import Field, field_validator, model_validator
 
 from langchain_diffbot._base import _BaseDiffbotComponent
 
@@ -67,7 +68,7 @@ class DiffbotKnowledgeGraphRetriever(_BaseDiffbotComponent, BaseRetriever):
 
     The `query` passed to `invoke` is a
     [DQL](https://docs.diffbot.com/reference/dql-quickstart) expression
-    (e.g. `type:Organization industries:"Artificial Intelligence"`).
+    (e.g. `type:Organization categories.name:"Artificial Intelligence Software"`).
 
     Build a `diffbot.Diffbot` (sync) and/or `diffbot.DiffbotAsync` (async) and
     pass it in; the same client can be shared across many components.
@@ -116,13 +117,10 @@ class DiffbotKnowledgeGraphRetriever(_BaseDiffbotComponent, BaseRetriever):
     """DQL filter expression (passes through to `dql(filter=...)`)."""
 
     exportspec: str | None = None
-    """Export spec for non-JSON formats (passes through to `dql(exportspec=...)`)."""
+    """Deprecated: only JSON results can be mapped to Documents."""
 
     format: str = "json"
-    """Response format. Defaults to `json`.
-
-    Other values return raw bytes (see `dql(raw=True)`).
-    """
+    """Deprecated: only `json` is accepted."""
 
     extra: dict[str, str] | None = None
     """Extra query params merged into the DQL request.
@@ -154,6 +152,26 @@ class DiffbotKnowledgeGraphRetriever(_BaseDiffbotComponent, BaseRetriever):
 
     document_mapper: DocumentMapper | None = None
     """Optional override mapping a raw entity dict to a `Document`."""
+
+    @field_validator("format")
+    @classmethod
+    def _require_json(cls, v: str) -> str:
+        if v != "json":
+            msg = f"format={v!r} is not supported: this retriever needs JSON results."
+            raise ValueError(msg)
+        return v
+
+    @model_validator(mode="after")
+    def _warn_deprecated(self) -> DiffbotKnowledgeGraphRetriever:
+        used = sorted({"format", "exportspec"} & self.model_fields_set)
+        if used:
+            warnings.warn(
+                f"{', '.join(used)} on DiffbotKnowledgeGraphRetriever is deprecated "
+                "and will be removed; only JSON results are supported.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        return self
 
     def _hit_to_document(self, hit: dict[str, Any]) -> Document:
         # Diffbot returns each result as
@@ -198,7 +216,7 @@ class DiffbotKnowledgeGraphRetriever(_BaseDiffbotComponent, BaseRetriever):
                 "set `format='json'` to use this retriever."
             )
             raise TypeError(msg)
-        return [self._hit_to_document(h) for h in body.get("data", [])[:k]]
+        return [self._hit_to_document(h) for h in (body.get("data") or [])[:k]]
 
     async def _aget_relevant_documents(
         self,
@@ -216,7 +234,7 @@ class DiffbotKnowledgeGraphRetriever(_BaseDiffbotComponent, BaseRetriever):
                 "set `format='json'` to use this retriever."
             )
             raise TypeError(msg)
-        return [self._hit_to_document(h) for h in body.get("data", [])[:k]]
+        return [self._hit_to_document(h) for h in (body.get("data") or [])[:k]]
 
 
 class DiffbotWebSearchRetriever(_BaseDiffbotComponent, BaseRetriever):
@@ -280,7 +298,9 @@ class DiffbotWebSearchRetriever(_BaseDiffbotComponent, BaseRetriever):
         k = _resolve_k(self.k, kwargs)
         with self._sync_db() as db:
             body = db.web_search(query, num_results=k, max_tokens=self.max_tokens)
-        return [self._hit_to_document(h) for h in body.get("search_results", [])[:k]]
+        return [
+            self._hit_to_document(h) for h in (body.get("search_results") or [])[:k]
+        ]
 
     async def _aget_relevant_documents(
         self,
@@ -292,4 +312,6 @@ class DiffbotWebSearchRetriever(_BaseDiffbotComponent, BaseRetriever):
         k = _resolve_k(self.k, kwargs)
         async with self._async_db() as db:
             body = await db.web_search(query, num_results=k, max_tokens=self.max_tokens)
-        return [self._hit_to_document(h) for h in body.get("search_results", [])[:k]]
+        return [
+            self._hit_to_document(h) for h in (body.get("search_results") or [])[:k]
+        ]
