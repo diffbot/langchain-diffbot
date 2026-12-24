@@ -104,6 +104,7 @@ The tag must match the `pyproject.toml` version. The workflow runs lint, typing 
 langchain_diffbot/
 ├── __init__.py            # public re-exports — every user-facing class listed in __all__
 ├── _base.py               # _BaseDiffbotComponent — holds client / async_client; yields them per call (never closes)
+├── _logging.py            # private: httpx log filter that redacts the token (installed by _base.py)
 ├── _utils.py              # private: extract input checks and body helper, error mapping, truncation
 ├── chat_models.py         # ChatDiffbot (wraps `ask`)
 ├── document_loaders.py    # DiffbotExtractLoader, DiffbotCrawlLoader

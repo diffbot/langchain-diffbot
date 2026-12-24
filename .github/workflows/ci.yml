@@ -81,3 +81,4 @@ jobs:
           tests/unit_tests/test_document_loaders.py
           tests/unit_tests/test_retriever.py
           tests/unit_tests/test_web_search_retriever.py
+          tests/unit_tests/test_logging.py

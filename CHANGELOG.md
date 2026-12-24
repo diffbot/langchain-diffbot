@@ -19,6 +19,7 @@ Hardening release. Some input that used to be accepted is now rejected, and some
 - The model can no longer choose an arbitrary extract API path or query string.
 - Ontology `search` values are matched as plain text, so a model-supplied regex cannot hang the process.
 - `extract_options` and `crawl_kwargs` are hidden from `repr` and traces.
+- Importing the package adds a filter to the `httpx` logger that redacts the `token` query parameter (`token=REDACTED`) in request logs.
 
 ### Now rejected (previously accepted)
 

@@ -12,6 +12,9 @@ by passing the same client to several components; pick your execution mode by
 passing the matching class (`Diffbot` for sync, `DiffbotAsync` for async). The
 component never closes a client — you own its lifecycle (use `with`/`async
 with`, or call `.close()` / `.aclose()`).
+
+Since the package never builds a client, importing this module is what installs
+the `httpx` log filter that redacts the token.
 """
 
 from __future__ import annotations
@@ -21,6 +24,10 @@ from contextlib import asynccontextmanager, contextmanager
 
 from diffbot import Diffbot, DiffbotAsync
 from pydantic import BaseModel, ConfigDict, Field
+
+from langchain_diffbot._logging import install_httpx_token_filter
+
+install_httpx_token_filter()
 
 
 class _BaseDiffbotComponent(BaseModel):

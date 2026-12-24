@@ -18,14 +18,14 @@ from pathlib import Path
 README = Path(__file__).parents[1] / "README.md"
 
 # A block whose top-level imports all fall in this set needs only Diffbot to run:
-# it is mockable with respx in the unit suite. `os` and `logging` are stdlib. The
-# LCEL example imports `langchain_anthropic` and is therefore skipped.
+# it is mockable with respx in the unit suite. `os` is stdlib (blocks read the
+# token from the environment). The LCEL example imports `langchain_anthropic`
+# and is therefore skipped.
 DIFFBOT_ONLY_IMPORTS = {
     "langchain_diffbot",
     "langchain_core",
     "langchain",
     "diffbot",
-    "logging",
     "os",
 }
 

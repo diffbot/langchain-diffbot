@@ -36,15 +36,7 @@ db = Diffbot(token=os.environ["DIFFBOT_API_TOKEN"])
 
 Pick your execution mode by which client you build: `Diffbot` for the sync surface (`invoke`, `stream`, `load`), `DiffbotAsync` for the async surface (`ainvoke`, `astream`, `alazy_load`). Pass both if a component is used both ways.
 
-### Keep your token out of logs
-
-Extract, DQL, crawl and NLP requests send the token as a query parameter, and `httpx` logs the full request URL at `INFO`. If your app enables `INFO` logging, raise the level of the `httpx` logger:
-
-```python
-import logging
-
-logging.getLogger("httpx").setLevel(logging.WARNING)
-```
+Extract, DQL, crawl and NLP send the token as a `token` query parameter. Importing `langchain_diffbot` adds a filter to the `httpx` logger, so its request logs show `token=REDACTED`.
 
 ## Quickstart — Knowledge Graph retriever
 
