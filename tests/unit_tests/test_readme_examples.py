@@ -12,8 +12,8 @@ deterministic and needs no token or network. Blocks importing anything outside
 would hit a real third-party API) are skipped, as are non-executable blocks
 (`tests.readme.is_executable` — the crawl example drives a real job); the live
 integration suite handles the former. See `tests/readme.py` for the shared
-extraction helpers, and `tests/integration_tests/test_readme_examples.py` for
-the live counterpart.
+extraction helpers. The live suite (`integration_tests/test_live_smoke.py`) does
+not execute README blocks.
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ DQL_BODY = {
                 "description": "Boston-based AI company.",
                 "homepageUri": "https://acme.example",
                 "nbEmployees": 42,
-                "industries": ["Artificial Intelligence"],
+                "categories": [{"name": "Artificial Intelligence Software"}],
             },
         }
     ],
@@ -90,7 +90,7 @@ WEB_SEARCH_BODY = {
 ANALYZE_BODY = {
     "objects": [
         {
-            "text": "Hello world",
+            "content": "Hello world",
             "title": "Example",
             "type": "article",
             "pageUrl": "https://example.com",
@@ -124,7 +124,7 @@ def test_readme_example_runs(
 
     unmockable = import_roots(source) - DIFFBOT_ONLY_IMPORTS
     if unmockable:
-        pytest.skip(f"imports {sorted(unmockable)} — covered by the live suite")
+        pytest.skip(f"imports {sorted(unmockable)} — needs a third-party service")
 
     monkeypatch.setenv("DIFFBOT_API_TOKEN", "test-token")
     respx_mock.post(DQL_URL).mock(return_value=httpx.Response(200, json=DQL_BODY))
@@ -141,7 +141,11 @@ def test_readme_example_runs(
     )
 
     # Examples print for illustration; swallow it to keep test output clean.
-    with contextlib.redirect_stdout(io.StringIO()):
-        exec(
-            compile(source, f"README.md:{id(source)}", "exec"), {"__name__": "__main__"}
-        )
+    namespace = {"__name__": "__main__"}
+    with contextlib.redirect_stdout(io.StringIO()) as stdout:
+        exec(compile(source, f"README.md:{id(source)}", "exec"), namespace)
+
+    # The extract example must show a page body, not just run.
+    if "DiffbotExtractTool(" in source and "page = " in source:
+        assert namespace["page"]["content"] == "Hello world"
+        assert "Hello world" in stdout.getvalue()

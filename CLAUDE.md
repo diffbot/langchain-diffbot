@@ -43,9 +43,13 @@ The methods are short enough (typically one SDK call inside a context manager) t
 To let an agent build valid DQL on the fly (rather than guessing field names), two tools wrap the SDK's DQL-authoring helpers:
 
 - `DiffbotOntologyTool` — navigates the KG ontology (`Diffbot.dql_fetch_ontology()` → `diffbot.Ontology`). It fetches the ontology once over HTTP and caches the `Ontology` in memory on the tool instance (a `PrivateAttr`) for the rest of its lifetime — the caching policy is the consumer's, not the SDK's. Ops mirror the `db dql ontology` CLI: `types`/`composites`/`enums`/`taxonomies`/`fields`/`taxonomy`/`enum`/`search`.
-- `DiffbotDQLProbeTool` — wraps `Diffbot.dql_parallel()` to probe query variants at `size=0` (hit counts only), so an agent can check selectivity before committing.
+- `DiffbotDQLProbeTool` — probes query variants with concurrent `Diffbot.dql()` calls at `size=0` (hit counts only), so an agent can check selectivity before committing. It does not use `dql_parallel()`, which loses every result when one query fails.
 
 The intended agent loop is **introspect (ontology) → probe → run (`DiffbotKnowledgeGraphTool`) → refine**; `examples/company_research` demonstrates it end to end.
+
+### Model-controlled input and tool errors
+
+Tool arguments come from a model. Bound sizes in the args schema, check anything that reaches a URL path before sending (extract `api` is an allowlist), and never compile model text as a regex. Every page URL (tool and loaders) goes through `normalize_web_url`, and server error text in a tool result goes through `scrub_token`. Tools return an error dict for 4xx responses the model can fix; 401, 403, 429, 5xx and connection errors raise. Cap large tool output with a developer-set limit and a visible marker.
 
 ### Admin / utility SDK methods are not wrapped
 
@@ -62,7 +66,9 @@ Methods like `crawl_list_jobs`, `crawl_get_job`, `crawl_delete_job`, and `dql_re
 
 **LangChain 1.x imports in README examples:** Use `langchain.messages` for message types; use `langchain_core` for `Document`, prompts, output parsers, and runnables. Do not use `langchain.documents` or `langchain.prompts`; those modules do not exist in current `langchain` releases.
 
-Two unit suites keep the README in lockstep with the package: `tests/unit_tests/test_readme_parity.py` (the `## Components reference` table matches `__all__`, every class is documented, every example builds a client) and `tests/unit_tests/test_readme_examples.py` (every executable example runs under `respx` mocks; the crawl example is documented but not executed — flagged via `tests/readme.py`'s `is_executable`). `tests/integration_tests/test_readme_examples.py` runs the same blocks live.
+Two unit suites keep the README in lockstep with the package: `tests/unit_tests/test_readme_parity.py` (the `## Components reference` table matches `__all__`, every class is documented, every example builds a client) and `tests/unit_tests/test_readme_examples.py` (every executable example runs under `respx` mocks; the crawl example is documented but not executed — flagged via `tests/readme.py`'s `is_executable`). README blocks are not run live.
+
+`tests/unit_tests/test_standard.py` runs the `langchain-tests` retriever conformance suite against a mocked DQL route. The only live test is `tests/integration_tests/test_live_smoke.py`: 7 API calls, one per surface, asserting non-empty results. Keep it small; never run crawls or `/v4/account` there.
 
 ## Commands
 
@@ -71,35 +77,26 @@ make format          # ruff format + ruff check --fix
 make lint            # ruff check + ruff format --check
 make typing          # mypy on the package
 make test            # unit tests
-make test_integration  # integration tests (needs DIFFBOT_API_TOKEN)
+make test_integration  # live smoke test, 7 calls (needs DIFFBOT_API_TOKEN)
 ```
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every push to `main` and every PR: `make lint` + `make typing` (Python 3.12) and `make test` (Python 3.10 and 3.13). `.github/workflows/integration.yml` runs `make test_integration` on push to `main`, on a twice-monthly drift schedule (1st and 15th at 14:17 UTC), and on-demand (`workflow_dispatch`), reading the repo-level `DIFFBOT_API_TOKEN` secret. It is kept off the per-PR path on purpose so the token is never exposed to untrusted fork PR code.
+`.github/workflows/ci.yml` runs on every push to `main` and every PR: `make lint` + `make typing` (Python 3.12) and `make test` (Python 3.10 and 3.13), plus a Python 3.10 job that runs the core unit tests against the lowest declared dependency versions (without the `test` group). `.github/workflows/integration.yml` runs `make test_integration` on push to `main`, on a twice-monthly drift schedule (1st and 15th at 14:17 UTC), and on-demand (`workflow_dispatch`), reading the repo-level `DIFFBOT_API_TOKEN` secret; the job fails if it is empty. It is kept off the per-PR path on purpose so the token is never exposed to untrusted fork PR code.
 
 Every CI install is `uv sync --no-sources` and sets `UV_NO_SYNC=true` so the `make` targets' `uv run` reuse the synced env. pyproject.toml has no `[tool.uv.sources]` table (it was removed so Dependabot's `uv` updater can resolve the project), so `--no-sources` is now redundant but harmless; everything resolves from PyPI, the same path release builds take.
 
 ## Releasing
 
-PyPI / TestPyPI tokens live in the macOS Keychain so the Makefile pulls them automatically — no plaintext on disk, no shell-history leaks. First-time (or post-rotation) setup:
-
-```
-make set-token-testpypi    # prompts; input hidden as you paste (bash read -rsp)
-make set-token-pypi        # same, for real PyPI
-```
-
-Each target reads with hidden input, overwrites any existing entry, and keeps the token out of `make` output and shell history. Per-version flow:
+Releases go through PyPI trusted publishing only (`.github/workflows/release.yml`); there are no PyPI tokens and no manual publish targets. Per-version flow:
 
 ```
 make bump-patch            # 0.1.0 → 0.1.1  (or bump-minor / bump-major)
-make release-test          # publish to TestPyPI
-make verify-release-test   # install from TestPyPI in a throwaway venv
-make release               # publish to real PyPI (prompts to type the version)
+# merge the bump, then push the matching tag, e.g. v0.1.1
 make verify-release        # install from PyPI in a throwaway venv
 ```
 
-`release-test` / `release` refuse to publish if the current `pyproject.toml` version is already on the target index, so the loop is always "bump → release-test → verify → release → verify". PyPI never allows re-uploading a version. To rotate a token, revoke the old one at https://pypi.org/manage/account/token/ (or the TestPyPI equivalent) and re-run the matching `set-token-*` target — it overwrites the Keychain entry.
+The tag must match the `pyproject.toml` version. The workflow runs lint, typing and unit tests before building. PyPI never allows re-uploading a version. Actions in `release.yml` are pinned to commit SHAs (Dependabot updates them).
 
 ## Layout
 
@@ -107,6 +104,8 @@ make verify-release        # install from PyPI in a throwaway venv
 langchain_diffbot/
 ├── __init__.py            # public re-exports — every user-facing class listed in __all__
 ├── _base.py               # _BaseDiffbotComponent — holds client / async_client; yields them per call (never closes)
+├── _logging.py            # private: httpx log filter that redacts the token (installed by _base.py)
+├── _utils.py              # private: extract input checks and body helper, error mapping, truncation
 ├── chat_models.py         # ChatDiffbot (wraps `ask`)
 ├── document_loaders.py    # DiffbotExtractLoader, DiffbotCrawlLoader
 ├── retrievers.py          # DiffbotKnowledgeGraphRetriever, DiffbotWebSearchRetriever

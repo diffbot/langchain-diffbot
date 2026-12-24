@@ -23,6 +23,7 @@ jobs:
   lint:
     name: lint + typing
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       RUFF_OUTPUT_FORMAT: github
     steps:
@@ -39,6 +40,7 @@ jobs:
   test:
     name: unit tests (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -56,3 +58,27 @@ jobs:
         # uv.lock is excluded so a lockfile rewrite by `uv sync` cannot fail
         # this guard; it still catches stray files a test might have written.
         run: git diff --exit-code -- ':!uv.lock'
+
+  lowest-versions:
+    name: unit tests (lowest dependencies)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.9.5"
+          python-version: "3.10"
+          enable-cache: true
+      # Not the `test` group: it forces newer versions than the declared floors.
+      - run: |
+          uv venv --python 3.10
+          uv pip install --resolution lowest-direct .
+          uv pip install pytest pytest-asyncio pytest-mock respx
+      - run: >-
+          .venv/bin/python -m pytest
+          tests/unit_tests/test_tools.py
+          tests/unit_tests/test_document_loaders.py
+          tests/unit_tests/test_retriever.py
+          tests/unit_tests/test_web_search_retriever.py
+          tests/unit_tests/test_logging.py
