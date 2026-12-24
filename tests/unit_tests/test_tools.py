@@ -21,6 +21,7 @@ from langchain_diffbot import (
     DiffbotOntologyTool,
     DiffbotWebSearchTool,
 )
+from langchain_diffbot._utils import normalize_web_url
 
 ANALYZE_URL = "https://api.diffbot.com/v3/analyze"
 WEB_SEARCH_URL = "https://llm.diffbot.com/api/v1/web_search"
@@ -299,6 +300,9 @@ _BAD_URLS = [
     "https://user:pw@example.com",
     "user:pw@example.com",
     "javascript:alert(1)",
+    "http://127.0.0.1",
+    "http://169.254.169.254/latest/meta-data/",
+    "localhost:8080",
 ]
 
 
@@ -547,3 +551,160 @@ def test_ontology_tool_truncates_long_lists() -> None:
         "Organization",
         "... (1 more truncated; narrow with `search`)",
     ]
+
+
+# --- private hosts -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        # IPv4, including shorthand, integer, hex and octal spellings.
+        "127.0.0.1",
+        "127.0.0.1.",
+        "127.1",
+        "2130706433",
+        "0x7f000001",
+        "0X7F.1",
+        "017700000001",
+        "0177.0.0.1",
+        "0",
+        "0.0.0.0",
+        "10.0.0.5",
+        "172.16.0.1",
+        "192.168.1.1",
+        "100.64.0.1",
+        "224.0.0.1",
+        "255.255.255.255",
+        # Cloud metadata.
+        "169.254.169.254",
+        "2852039166",
+        "0xa9fea9fe",
+        "100.100.100.200",
+        "168.63.129.16",
+        "192.0.0.192",
+        "[fd00:ec2::254]",
+        "metadata",
+        "metadata.google.internal",
+        # IPv6, including forms that wrap an IPv4 address.
+        "[::1]",
+        "[::]",
+        "[fe80::1]",
+        "[fe80::1%25eth0]",
+        "[fc00::1]",
+        "[fec0::1]",
+        "[ff02::1]",
+        "[::ffff:127.0.0.1]",
+        "[::ffff:7f00:1]",
+        "[::ffff:169.254.169.254]",
+        "[::127.0.0.1]",
+        "[64:ff9b::7f00:1]",
+        "[2002:7f00:1::]",
+        # Internal names.
+        "localhost",
+        "LOCALHOST.",
+        "foo.localhost",
+        "localhost.localdomain",
+        "printer.local",
+        "router.home.arpa",
+        "intranet",
+        # Disguises.
+        "\uff11\uff12\uff17.0.0.1",  # fullwidth digits
+        "127\u30020\u30020\u30021",  # ideographic full stops
+        "local\u00adhost",  # soft hyphen
+        "%31%32%37.0.0.1",
+        "127.0.0.1\\.example.com",
+        "127.0\t.0.1",
+        "exa\nmple.com",
+        # Numeric hosts that are not addresses.
+        "256.256.256.256",
+        "1.2.3.4.5",
+        "08.0.0.1",
+    ],
+)
+def test_normalize_web_url_refuses_non_public_hosts(host: str) -> None:
+    for url in (f"http://{host}/path", f"{host}/path"):
+        assert normalize_web_url(url) is None, url
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "example.com",
+        "sub.example.co.uk:8080",
+        "localhost.example.com",
+        "1password.com",
+        "b\u00fccher.de",
+        "8.8.8.8",
+        "134744072",  # 8.8.8.8 as an integer
+        "[2606:4700:4700::1111]",
+        "[2606:4700:4700::1111]:443",
+        "[::ffff:8.8.8.8]",
+    ],
+)
+def test_normalize_web_url_allows_public_hosts(host: str) -> None:
+    url = f"https://{host}/a?next=http://127.0.0.1"
+    assert normalize_web_url(url) == url
+
+
+# --- token scrubbing ---------------------------------------------------------
+
+SECRET = "0123456789abcdef0123456789abcdef"
+_ECHO = f"bad request GET /v3/analyze?token={SECRET}&url=x; key {SECRET} rejected"
+
+
+def _echo_bodies() -> list[dict]:
+    return [
+        {"json": {"message": _ECHO}},
+        {"json": {"error": _ECHO}},
+        {"text": _ECHO},
+        # The token straddles the point where the SDK truncates a raw body.
+        {"text": "x" * 190 + SECRET},
+        {"text": "x" * 185 + f"?token={SECRET}"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "body", _echo_bodies(), ids=["message", "error", "text", "cut", "cut-param"]
+)
+@respx.mock
+async def test_api_error_dicts_scrub_the_token(body: dict) -> None:
+    respx.get(ANALYZE_URL).mock(return_value=httpx.Response(400, **body))
+    respx.post(DQL_URL).mock(return_value=httpx.Response(400, **body))
+    clients = {
+        "client": Diffbot(token=SECRET),
+        "async_client": DiffbotAsync(token=SECRET),
+    }
+    calls = [
+        (DiffbotExtractTool(**clients), {"url": "https://example.com"}),
+        (DiffbotKnowledgeGraphTool(**clients), {"query": "q"}),
+        (DiffbotDQLProbeTool(**clients), {"queries": ["q"]}),
+    ]
+    for tool, args in calls:
+        for out in (tool.invoke(args), await tool.ainvoke(args)):
+            text = json.dumps(out)
+            assert SECRET[:8] not in text
+            assert "Diffbot API error 400" in text
+
+
+@respx.mock
+async def test_extraction_error_dict_scrubs_the_token() -> None:
+    body = {"errorCode": 500, "error": _ECHO}
+    respx.get(ANALYZE_URL).mock(return_value=httpx.Response(200, json=body))
+    tool = DiffbotExtractTool(
+        client=Diffbot(token=SECRET), async_client=DiffbotAsync(token=SECRET)
+    )
+    args = {"url": "https://example.com"}
+    for out in (tool.invoke(args), await tool.ainvoke(args)):
+        assert SECRET not in out["error"]
+        assert "token=REDACTED&url=x; key REDACTED rejected" in out["error"]
+        assert out["errorCode"] == 500
+
+
+@respx.mock
+def test_error_dict_scrubs_other_token_params() -> None:
+    echo = "retry with ?token=someone-elses&x=1 or token%3Dabc123"
+    respx.get(ANALYZE_URL).mock(return_value=httpx.Response(400, text=echo))
+    tool = DiffbotExtractTool(client=Diffbot(token="t"))
+    out = tool.invoke({"url": "https://example.com"})
+    assert out["error"].endswith("retry with ?token=REDACTED&x=1 or token%3DREDACTED")

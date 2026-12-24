@@ -30,6 +30,7 @@ from langchain_diffbot._utils import (
     extract_body,
     is_infra_error,
     normalize_web_url,
+    scrub_token,
     truncate,
 )
 
@@ -107,7 +108,7 @@ class DiffbotExtractTool(_BaseDiffbotComponent, BaseTool):
             return url, {"error": error, "errorCode": 400}
         normalized = normalize_web_url(url)
         if normalized is None:
-            error = "`url` must be an http(s) URL with a host and no credentials."
+            error = "`url` must be a public http(s) URL without credentials."
             return url, {"error": error, "errorCode": 400}
         return normalized, None
 
@@ -136,11 +137,11 @@ class DiffbotExtractTool(_BaseDiffbotComponent, BaseTool):
             with self._sync_db() as db:
                 raw = db.extract(url, api=api, fmt=fmt, **self.extract_options)
         except ExtractionError as e:
-            return {"error": str(e), "errorCode": e.error_code}
+            return {"error": scrub_token(str(e), db.token), "errorCode": e.error_code}
         except APIError as e:
             if is_infra_error(e):
                 raise
-            return api_error_result(e)
+            return api_error_result(e, db.token)
         return self._shape_response(raw)
 
     async def _arun(
@@ -157,11 +158,11 @@ class DiffbotExtractTool(_BaseDiffbotComponent, BaseTool):
             async with self._async_db() as db:
                 raw = await db.extract(url, api=api, fmt=fmt, **self.extract_options)
         except ExtractionError as e:
-            return {"error": str(e), "errorCode": e.error_code}
+            return {"error": scrub_token(str(e), db.token), "errorCode": e.error_code}
         except APIError as e:
             if is_infra_error(e):
                 raise
-            return api_error_result(e)
+            return api_error_result(e, db.token)
         return self._shape_response(raw)
 
 
@@ -344,7 +345,7 @@ class DiffbotKnowledgeGraphTool(_BaseDiffbotComponent, BaseTool):
         except APIError as e:
             if is_infra_error(e):
                 raise
-            return api_error_result(e)
+            return api_error_result(e, db.token)
         return self._shape_body(body)
 
     async def _arun(
@@ -361,7 +362,7 @@ class DiffbotKnowledgeGraphTool(_BaseDiffbotComponent, BaseTool):
         except APIError as e:
             if is_infra_error(e):
                 raise
-            return api_error_result(e)
+            return api_error_result(e, db.token)
         return self._shape_body(body)
 
 
@@ -612,8 +613,8 @@ class DiffbotDQLProbeTool(_BaseDiffbotComponent, BaseTool):
         return {"query": query, "hits": hits}
 
     @staticmethod
-    def _failure(query: str, exc: APIError) -> dict[str, Any]:
-        return {"query": query, "hits": None, **api_error_result(exc)}
+    def _failure(query: str, exc: APIError, token: str) -> dict[str, Any]:
+        return {"query": query, "hits": None, **api_error_result(exc, token)}
 
     def _run(
         self,
@@ -629,7 +630,7 @@ class DiffbotDQLProbeTool(_BaseDiffbotComponent, BaseTool):
                 except APIError as e:
                     if is_infra_error(e):
                         raise
-                    return self._failure(query, e)
+                    return self._failure(query, e, db.token)
                 return self._hit_count(query, body)
 
             with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -651,7 +652,7 @@ class DiffbotDQLProbeTool(_BaseDiffbotComponent, BaseTool):
                 except APIError as e:
                     if is_infra_error(e):
                         raise
-                    return self._failure(query, e)
+                    return self._failure(query, e, db.token)
                 return self._hit_count(query, body)
 
             return list(await asyncio.gather(*(probe(q) for q in queries)))

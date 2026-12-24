@@ -49,7 +49,7 @@ The intended agent loop is **introspect (ontology) → probe → run (`DiffbotKn
 
 ### Model-controlled input and tool errors
 
-Tool arguments come from a model. Bound sizes in the args schema, check anything that reaches a URL path before sending (extract `api` is an allowlist), and never compile model text as a regex. Tools return an error dict for 4xx responses the model can fix; 401, 403, 429, 5xx and connection errors raise. Cap large tool output with a developer-set limit and a visible marker.
+Tool arguments come from a model. Bound sizes in the args schema, check anything that reaches a URL path before sending (extract `api` is an allowlist), and never compile model text as a regex. Every page URL (tool and loaders) goes through `normalize_web_url`, and server error text in a tool result goes through `scrub_token`. Tools return an error dict for 4xx responses the model can fix; 401, 403, 429, 5xx and connection errors raise. Cap large tool output with a developer-set limit and a visible marker.
 
 ### Admin / utility SDK methods are not wrapped
 

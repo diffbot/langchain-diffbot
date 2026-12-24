@@ -21,6 +21,7 @@ from langchain_diffbot._utils import (
     check_api_name,
     check_extract_options,
     extract_body,
+    normalize_web_url,
     redact_url,
 )
 
@@ -127,7 +128,11 @@ class DiffbotExtractLoader(_BaseDiffbotComponent, BaseLoader):
     """
 
     urls: list[str]
-    """URLs to extract."""
+    """Public http(s) URLs to extract. A bare domain gets `https://`.
+
+    Private, loopback, link-local, reserved and metadata hosts are refused;
+    `on_error` decides whether that raises or skips.
+    """
 
     api: str = "analyze"
     """Diffbot extract API. Defaults to `analyze`.
@@ -152,7 +157,7 @@ class DiffbotExtractLoader(_BaseDiffbotComponent, BaseLoader):
     """Optional `(url, raw_response) -> Document` override."""
 
     on_error: Literal["raise", "skip"] = "raise"
-    """What to do when one URL fails to extract.
+    """What to do when one URL is refused or fails to extract.
 
     `"skip"` logs a warning and continues with the next URL. Auth and
     rate-limit errors always raise.
@@ -178,6 +183,16 @@ class DiffbotExtractLoader(_BaseDiffbotComponent, BaseLoader):
             "Skipping %s: %s (code %s)", redact_url(url), type(exc).__name__, code
         )
 
+    def _target(self, url: str) -> str | None:
+        """Return the URL to send, or None if a refused one is being skipped."""
+        target = normalize_web_url(url)
+        if target is None:
+            if self.on_error != "skip":
+                msg = f"Not a public http(s) URL: {redact_url(url)!r}"
+                raise ValueError(msg)
+            logger.warning("Skipping %s: not a public http(s) URL", redact_url(url))
+        return target
+
     def _to_doc(self, url: str, raw: dict[str, Any]) -> Document:
         mapper = self.document_mapper or _default_extract_mapper
         return mapper(url, raw)
@@ -186,9 +201,12 @@ class DiffbotExtractLoader(_BaseDiffbotComponent, BaseLoader):
         """Yield one `Document` per URL, calling `extract` synchronously."""
         with self._sync_db() as db:
             for url in self.urls:
+                target = self._target(url)
+                if target is None:
+                    continue
                 try:
                     raw = db.extract(
-                        url, api=self.api, fmt=self.fmt, **self.extract_options
+                        target, api=self.api, fmt=self.fmt, **self.extract_options
                     )
                 except _PER_URL_ERRORS as e:
                     self._reraise_unless_skippable(url, e)
@@ -199,9 +217,12 @@ class DiffbotExtractLoader(_BaseDiffbotComponent, BaseLoader):
         """Yield one `Document` per URL, calling `extract` asynchronously."""
         async with self._async_db() as db:
             for url in self.urls:
+                target = self._target(url)
+                if target is None:
+                    continue
                 try:
                     raw = await db.extract(
-                        url, api=self.api, fmt=self.fmt, **self.extract_options
+                        target, api=self.api, fmt=self.fmt, **self.extract_options
                     )
                 except _PER_URL_ERRORS as e:
                     self._reraise_unless_skippable(url, e)
@@ -222,7 +243,7 @@ class DiffbotCrawlLoader(_BaseDiffbotComponent, BaseLoader):
     """
 
     site: str
-    """Seed URL for the crawl."""
+    """Seed URL for the crawl: one public http(s) URL or bare domain."""
 
     crawl_kwargs: dict[str, Any] = Field(default_factory=dict, repr=False)
     """Extra kwargs passed to `Diffbot.crawl(site, **crawl_kwargs)`.
@@ -274,6 +295,15 @@ class DiffbotCrawlLoader(_BaseDiffbotComponent, BaseLoader):
 
     record_mapper: CrawlRecordMapper | None = None
     """Optional `(record) -> Document | None` override for downloaded records."""
+
+    @field_validator("site")
+    @classmethod
+    def _check_site(cls, v: str) -> str:
+        site = normalize_web_url(v)
+        if site is None:
+            msg = "`site` must be a public http(s) URL without credentials."
+            raise ValueError(msg)
+        return site
 
     @field_validator("download_type")
     @classmethod

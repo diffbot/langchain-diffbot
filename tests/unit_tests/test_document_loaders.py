@@ -457,3 +457,63 @@ def test_crawl_loader_job_names_are_unique_and_short() -> None:
     names = {loader._kwargs()["job_name"] for _ in range(50)}
     assert len(names) == 50
     assert all(len(n) <= 30 for n in names)
+
+
+_PRIVATE_URLS = [
+    "http://127.1",
+    "http://2130706433",
+    "http://[::ffff:127.0.0.1]",
+    "169.254.169.254/latest",
+    "http://user:pw@example.com",
+    "file:///etc/passwd",
+]
+
+
+@pytest.mark.parametrize("url", _PRIVATE_URLS)
+@respx.mock(assert_all_called=False)
+async def test_extract_loader_refuses_url_without_a_request(
+    url: str, respx_mock: respx.MockRouter
+) -> None:
+    route = respx_mock.route().mock(return_value=httpx.Response(200, json={}))
+    loader = DiffbotExtractLoader(
+        client=Diffbot(token="t"), async_client=DiffbotAsync(token="t"), urls=[url]
+    )
+    with pytest.raises(ValueError, match="public http"):
+        list(loader.lazy_load())
+    with pytest.raises(ValueError, match="public http"):
+        [d async for d in loader.alazy_load()]
+    assert route.call_count == 0
+
+
+@respx.mock
+async def test_extract_loader_skips_refused_urls(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    route = respx.get(ANALYZE_URL).mock(
+        return_value=httpx.Response(200, json=_CONTENT_BODY)
+    )
+    loader = DiffbotExtractLoader(
+        client=Diffbot(token="t"),
+        async_client=DiffbotAsync(token="t"),
+        urls=["http://user:hunter2@10.0.0.1/?k=secret", "example.com"],
+        on_error="skip",
+    )
+    for docs in (list(loader.lazy_load()), [d async for d in loader.alazy_load()]):
+        # Metadata keeps the URL as given; the normalized one is sent.
+        assert [d.metadata["url"] for d in docs] == ["example.com"]
+    assert route.call_count == 2
+    assert route.calls.last.request.url.params["url"] == "https://example.com"
+    assert "http://10.0.0.1/" in caplog.text
+    assert "hunter2" not in caplog.text
+    assert "secret" not in caplog.text
+
+
+@pytest.mark.parametrize("site", [*_PRIVATE_URLS, "https://a.com https://b.com"])
+def test_crawl_loader_refuses_site(site: str) -> None:
+    with pytest.raises(ValueError, match="public http"):
+        DiffbotCrawlLoader(client=Diffbot(token="t"), site=site)
+
+
+def test_crawl_loader_normalizes_bare_domain() -> None:
+    loader = DiffbotCrawlLoader(client=Diffbot(token="t"), site="example.com")
+    assert loader.site == "https://example.com"

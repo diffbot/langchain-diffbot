@@ -17,13 +17,16 @@ Hardening release. Some input that used to be accepted is now rejected, and some
 ### Security
 
 - The model can no longer choose an arbitrary extract API path or query string.
+- URLs pointing at private, loopback, link-local, reserved or cloud-metadata hosts are refused, including shorthand IPv4 (`127.1`, `2130706433`, `0x7f000001`) and IPv4-mapped IPv6. DNS names are not resolved.
+- Tool error dicts redact the token, and any `token=` value, echoed in an API error body.
 - Ontology `search` values are matched as plain text, so a model-supplied regex cannot hang the process.
 - `extract_options` and `crawl_kwargs` are hidden from `repr` and traces.
 - Importing the package adds a filter to the `httpx` logger that redacts the `token` query parameter (`token=REDACTED`) in request logs.
 
 ### Now rejected (previously accepted)
 
-- Extract tool: an `api` outside the built-in extract APIs (add your own with `custom_apis`), and URLs that are empty, not `http(s)`, or carry credentials.
+- Extract tool: an `api` outside the built-in extract APIs (add your own with `custom_apis`), and URLs that are empty, not `http(s)`, carry credentials, or name a non-public host (including single-label and `.local` / `.internal` names).
+- Extract loader and crawl loader: the same URL rules apply to `urls` and `site`. A refused extract URL follows `on_error`; a refused `site` fails at construction. `site` is one URL.
 - Extract loader: `api` values that are paths, contain query syntax, or are `crawl`, `bulk` or `account`.
 - `extract_options` containing `url`, `api` or `fmt`.
 - DQL tool: `size` outside 1-100 and negative `from_`. Web search tool: `num_results` outside 1-100 and `max_tokens` below 1. Probe: `queries` outside 1-20 items and `workers` outside 1-8 (`workers=0` used to hang).
