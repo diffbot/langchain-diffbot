@@ -43,7 +43,7 @@ _KG_FIELDS = [
     "name",
     "homepageUri",
     "nbEmployees",
-    "industries",
+    "categories",
     "location",
     "employments",
     "date",
@@ -102,11 +102,11 @@ def inspect_ontology(
     Call this BEFORE guessing field names. Ops:
       - `types` / `composites` / `enums` / `taxonomies` — list available names.
       - `fields` — fields of a type or composite; pass `name` (e.g. "Organization",
-        "Location"). Optionally pass `search` (regex) to filter.
+        "Location"). Optionally pass `search` (substring) to filter.
       - `taxonomy` — values of a taxonomy; pass `name` (e.g. "OrganizationCategory"),
         optionally `search`.
       - `enum` — values of an enum; pass `name` (e.g. "Language").
-      - `search` — regex over every name in the ontology; pass the pattern as `name`.
+      - `search` — substring match over every name; pass the text as `name`.
 
     Returns a list of strings, or `{"error": ...}` if the name was wrong (list the
     valid names with the matching list op, then retry).
@@ -135,18 +135,18 @@ def search_kg(dql_query: str) -> list[dict]:
     - Filter by type: `type:Organization`, `type:Person`, `type:Article`
     - Exact match: `name:"Diffbot"`
     - Nested fields use dots: `location.city.name:"Austin"`
-    - Combine filters with spaces (AND): `type:Organization industries:"Robotics"`
+    - Combine filters with spaces (AND): `type:Organization categories.name:"Robotics Companies"`
     - Sort ascending with `sortBy:<field>`, descending with `revSortBy:<field>`
       (e.g. `revSortBy:nbEmployees`). There is no `desc` keyword.
 
     Examples:
-        - `type:Organization location.city.name:"Austin" industries:"Robotics"`
+        - `type:Organization location.city.name:"Austin" categories.name:"Robotics Companies"`
         - `type:Person employments.{employer.name:"Diffbot" isCurrent:true}`
         - `type:Article tags.label:"Artificial Intelligence" revSortBy:date`
 
     Returns a list of entity dicts. Each entity has `summary` (description/summary
     text), `id`, `type`, `name`, and a few projected fields like `homepageUri`,
-    `nbEmployees`, `industries`, `location`, `employments`, `date`. Other KG
+    `nbEmployees`, `categories`, `location`, `employments`, `date`. Other KG
     fields are intentionally omitted to keep responses small — refine the DQL
     query if you need different information.
     """

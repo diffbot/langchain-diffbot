@@ -220,13 +220,14 @@ def test_sdk_kwargs_pass_through() -> None:
     # We don't want to assert the SDK's wire format byte-for-byte (that's its
     # job to test), but the params should at least show up.
     route = respx.post(DQL_URL).mock(return_value=httpx.Response(200, json=SAMPLE_BODY))
-    r = DiffbotKnowledgeGraphRetriever(
-        client=Diffbot(token="t"),
-        k=5,
-        from_=10,
-        filter="type:Organization",
-        exportspec="csv-spec",
-    )
+    with pytest.warns(DeprecationWarning, match="exportspec"):
+        r = DiffbotKnowledgeGraphRetriever(
+            client=Diffbot(token="t"),
+            k=5,
+            from_=10,
+            filter="type:Organization",
+            exportspec="csv-spec",
+        )
     r.invoke("name:Acme")
     params = json.loads(route.calls.last.request.content)
     assert params["size"] == 5
@@ -248,3 +249,19 @@ def test_client_is_reused_and_not_closed() -> None:
     # Direct SDK call still works — confirms we didn't close the user's client.
     assert isinstance(db.dql("name:Charlie", size=1), dict)
     db.close()
+
+
+@respx.mock
+async def test_null_data_returns_no_documents() -> None:
+    respx.post(DQL_URL).mock(return_value=httpx.Response(200, json={"data": None}))
+    r = DiffbotKnowledgeGraphRetriever(
+        client=Diffbot(token="t"), async_client=DiffbotAsync(token="t")
+    )
+    assert r.invoke("q") == []
+    assert await r.ainvoke("q") == []
+
+
+@pytest.mark.parametrize("fmt", ["csv", "xlsx", "jsonl", "JSON"])
+def test_non_json_format_rejected_at_construction(fmt: str) -> None:
+    with pytest.raises(ValueError, match="not supported"):
+        DiffbotKnowledgeGraphRetriever(client=Diffbot(token="t"), format=fmt)

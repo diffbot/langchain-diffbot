@@ -22,7 +22,17 @@ jobs:
   integration:
     name: integration tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
+      # The tests skip without a token, so a missing secret must fail here.
+      - name: Require DIFFBOT_API_TOKEN
+        env:
+          DIFFBOT_API_TOKEN: ${{ secrets.DIFFBOT_API_TOKEN }}
+        run: |
+          if [ -z "$DIFFBOT_API_TOKEN" ]; then
+            echo "::error::The DIFFBOT_API_TOKEN secret is empty or missing."
+            exit 1
+          fi
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
         with:

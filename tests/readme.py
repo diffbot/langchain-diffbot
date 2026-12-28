@@ -1,12 +1,11 @@
 """Shared helpers for testing the python code blocks in README.md.
 
 README.md is maintained alongside the LangChain docs pages (provider hub, tools,
-retrievers, chat). Three suites consume these helpers:
+retrievers, chat). Two suites consume these helpers, both offline:
 `unit_tests/test_readme_examples.py` runs the blocks against respx mocks
-(deterministic, no token), `integration_tests/test_readme_examples.py` runs them
-against the live Diffbot API, and `unit_tests/test_readme_parity.py` checks the
+(deterministic, no token), and `unit_tests/test_readme_parity.py` checks the
 README components table stays in lockstep with the package surface (`__all__`).
-The execution suites decide which blocks
+The execution suite decides which blocks
 to run by inspecting each block's imports and whether it is executable.
 """
 
@@ -19,11 +18,9 @@ from pathlib import Path
 README = Path(__file__).parents[1] / "README.md"
 
 # A block whose top-level imports all fall in this set needs only Diffbot to run:
-# it is mockable with respx in the unit suite, and safe to execute live in CI
-# with just a DIFFBOT_API_TOKEN — no Anthropic or other third-party calls (so CI
-# never consumes non-Diffbot quota). `os` is stdlib (blocks read the token from
-# the environment). The LCEL example imports `langchain_anthropic` and is
-# therefore skipped by both suites.
+# it is mockable with respx in the unit suite. `os` is stdlib (blocks read the
+# token from the environment). The LCEL example imports `langchain_anthropic`
+# and is therefore skipped.
 DIFFBOT_ONLY_IMPORTS = {
     "langchain_diffbot",
     "langchain_core",

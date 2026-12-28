@@ -13,7 +13,6 @@ import os
 from functools import lru_cache
 
 from diffbot import Diffbot
-from diffbot.errors import APIError
 from langchain.agents import create_agent
 from langchain.chat_models import init_chat_model
 from langchain.tools import tool
@@ -76,7 +75,7 @@ def _db() -> Diffbot:
 @lru_cache(maxsize=1)
 def _ontology_tool() -> DiffbotOntologyTool:
     # Cached so the fetched ontology is reused across the whole process.
-    return DiffbotOntologyTool(client=_db())
+    return DiffbotOntologyTool(client=_db(), max_items=_ONTOLOGY_MAX_ITEMS)
 
 
 @lru_cache(maxsize=1)
@@ -93,25 +92,17 @@ def inspect_ontology(
     Call this BEFORE guessing field names or column paths. Ops:
       - `types` / `composites` / `enums` / `taxonomies` — list available names.
       - `fields` — fields of a type or composite; pass `name` (e.g. "Organization",
-        "Location"). Optionally pass `search` (regex) to filter.
+        "Location"). Optionally pass `search` (substring) to filter.
       - `taxonomy` — values of a taxonomy; pass `name` (e.g. "OrganizationCategory"),
         optionally `search`.
       - `enum` — values of an enum; pass `name` (e.g. "Language").
-      - `search` — regex over every name in the ontology; pass the pattern as `name`.
+      - `search` — substring match over every name; pass the text as `name`.
 
     Returns a list of strings, or `{"error": ...}` if the name was wrong (list the
     valid names with the matching list op, then retry). Long results are capped;
-    if you see a truncation marker, pass a `search` regex to narrow them.
+    if you see a truncation marker, pass `search` to narrow them.
     """
-    result = _ontology_tool().invoke({"op": op, "name": name, "search": search})
-    if isinstance(result, list) and len(result) > _ONTOLOGY_MAX_ITEMS:
-        kept = result[:_ONTOLOGY_MAX_ITEMS]
-        kept.append(
-            f"... ({len(result) - _ONTOLOGY_MAX_ITEMS} more truncated — "
-            "pass a `search` regex to narrow this list)"
-        )
-        return kept
-    return result
+    return _ontology_tool().invoke({"op": op, "name": name, "search": search})
 
 
 @tool
@@ -123,22 +114,10 @@ def probe_dql(queries: list[str]) -> list[dict]:
     broad. Pass several variants at once to compare them in a single round-trip.
     Returns `[{"query": ..., "hits": N}, ...]`.
 
-    If Diffbot rejects a variant (DQL syntax error), this returns an `error`
-    instead of raising — read it, fix the offending variant, and probe again.
+    A variant Diffbot rejects (DQL syntax error) comes back with its own `error`
+    — read it, fix that variant, and probe again.
     """
-    try:
-        return _probe_tool().invoke({"queries": queries})
-    except APIError as exc:
-        # One bad variant fails the whole batch. Surface the error so the agent
-        # can fix the syntax and re-probe, rather than crashing the run.
-        return [
-            {
-                "error": (
-                    f"Diffbot rejected a query ({exc.status_code}): "
-                    f"{exc.message or 'syntax error'}. Fix the DQL and re-probe."
-                )
-            }
-        ]
+    return _probe_tool().invoke({"queries": queries})
 
 
 SYSTEM_PROMPT = """\
@@ -159,7 +138,7 @@ DQL syntax cheatsheet:
 - Filter by type: `type:Organization`, `type:Person`, `type:Article`
 - Exact match: `name:"Diffbot"`
 - Nested fields use dots: `location.city.name:"Austin"`
-- Combine filters with spaces (AND): `type:Organization industries:"Robotics"`
+- Combine filters with spaces (AND): `type:Organization categories.name:"Robotics Companies"`
 - Sort ascending with `sortBy:<field>`; sort descending with `revSortBy:<field>`
   (e.g. `revSortBy:nbEmployees` for the largest first). There is NO `desc`
   keyword — `sortBy:nbEmployees desc` is invalid.

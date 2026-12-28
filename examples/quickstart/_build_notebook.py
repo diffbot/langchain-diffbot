@@ -89,7 +89,7 @@ md("""## 3. Knowledge Graph retrieval
 | Filter by entity type | `type:Organization`, `type:Person`, `type:Article` |
 | Exact match | `name:"Diffbot"` |
 | Nested fields | `location.city.name:"Austin"` |
-| AND (combine with spaces) | `type:Organization industries:"Robotics"` |
+| AND (combine with spaces) | `type:Organization categories.name:"Robotics Companies"` |
 | Sort ascending | `sortBy:nbEmployees` |
 | Sort descending | `revSortBy:nbEmployees` (no `desc` keyword) |""")
 
@@ -98,7 +98,7 @@ code("""from langchain_diffbot import DiffbotKnowledgeGraphRetriever
 retriever = DiffbotKnowledgeGraphRetriever(client=db, k=5)
 
 docs = retriever.invoke(
-    'type:Organization industries:"Artificial Intelligence" location.city.name:"Boston"'
+    'type:Organization categories.name:"Artificial Intelligence Software" location.city.name:"Boston"'
 )
 
 for d in docs:
@@ -119,10 +119,10 @@ The same three knobs are available on `DiffbotWebSearchRetriever` (section 5) �
 code("""retriever = DiffbotKnowledgeGraphRetriever(
     client=db,
     k=3,
-    fields=["id", "type", "name", "homepageUri", "nbEmployees", "industries"],
+    fields=["id", "type", "name", "homepageUri", "nbEmployees", "categories"],
 )
 
-docs = retriever.invoke('type:Organization location.city.name:"Austin" industries:"Robotics"')
+docs = retriever.invoke('type:Organization location.city.name:"Austin" categories.name:"Robotics Companies"')
 
 for d in docs:
     print(d.metadata)
@@ -162,7 +162,7 @@ def mapper(entity: dict) -> Document:
 
 retriever = DiffbotKnowledgeGraphRetriever(client=db, k=3, document_mapper=mapper)
 
-for d in retriever.invoke('type:Organization industries:"Biotechnology" revSortBy:nbEmployees'):
+for d in retriever.invoke('type:Organization categories.name:"Biotechnology Companies" revSortBy:nbEmployees'):
     print(d.metadata, "—", d.page_content[:120])""")
 
 md("""## 5. Async is native
@@ -173,13 +173,13 @@ code("""import asyncio
 
 # Async surface → pass the `DiffbotAsync` client. `ainvoke` runs on its pool.
 retriever = DiffbotKnowledgeGraphRetriever(
-    async_client=adb, k=3, fields=["id", "name", "industries"]
+    async_client=adb, k=3, fields=["id", "name", "categories"]
 )
 
 queries = [
-    'type:Organization location.city.name:"Austin" industries:"Robotics"',
-    'type:Organization location.city.name:"Boston" industries:"Biotechnology"',
-    'type:Organization location.city.name:"San Francisco" industries:"Artificial Intelligence"',
+    'type:Organization location.city.name:"Austin" categories.name:"Robotics Companies"',
+    'type:Organization location.city.name:"Boston" categories.name:"Biotechnology Companies"',
+    'type:Organization location.city.name:"San Francisco" categories.name:"Artificial Intelligence Software"',
 ]
 
 results = await asyncio.gather(*(retriever.ainvoke(q) for q in queries))
@@ -320,7 +320,7 @@ from langchain_diffbot import (
 
 _KG_FIELDS = [
     "id", "type", "name", "homepageUri", "nbEmployees",
-    "industries", "location", "employments", "date",
+    "categories", "location", "employments", "date",
 ]
 
 

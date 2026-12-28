@@ -1,7 +1,7 @@
 """Project KG entities onto the agent-chosen columns to build table rows.
 
 The agent returns dot-path columns (e.g. `location.city.name`). KG entities are
-nested dicts that sometimes branch into lists (e.g. `employments`, `industries`),
+nested dicts that sometimes branch into lists (e.g. `employments`, `categories`),
 so plucking a path can fan out to several values. We keep this forgiving: a bad
 or missing path yields an empty cell rather than an error, so one wrong column
 never blanks the whole table.
